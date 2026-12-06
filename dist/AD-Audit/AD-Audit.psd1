@@ -1,6 +1,6 @@
 ﻿@{
     RootModule           = 'AD-Audit.psm1'
-    ModuleVersion        = '1.2.0'
+    ModuleVersion        = '1.3.0'
     GUID                 = '6f1c9d2e-3b7a-4e58-9c41-0d2a7be5f913'
     Author               = 'TechDetechtives'
     CompanyName          = 'TechDetechtives'

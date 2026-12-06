@@ -15,7 +15,7 @@
     is not compared.
 #>
 
-$script:ADAuditAdScannerNames = @('DomainPolicy', 'Accounts', 'Groups', 'OSInventory', 'LapsBitLocker', 'AuditPolicy', 'DomainControllers', 'Permissions')
+$script:ADAuditAdScannerNames = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'AuditPolicy', 'DomainControllers', 'Permissions')
 $script:ADAuditNotCompared = @('Events', 'Runner', 'Reachability')
 
 function Read-ADAuditRun {
@@ -108,6 +108,16 @@ function Compare-ADAuditRun {
             $r = $pPm[$k]
             New-ADAuditChange -Change 'Removed' -Severity 'Info' -Scanner 'Groups' -Target $r.Member -Detail "No longer a member of $($r.Group)" -Previous $r.DistinguishedName
         }
+    }
+
+    # --- Membership of every group (GroupMembership inventory) ---
+    $pGm = @{}; foreach ($r in $prev) { if ($r.Scanner -eq 'GroupMembership' -and $r.MemberDN -and $r.Membership -ne 'Nested') { $pGm["$($r.GroupDN)|$($r.MemberDN)".ToLowerInvariant()] = $r } }
+    $cGm = @{}; foreach ($r in $cur) { if ($r.Scanner -eq 'GroupMembership' -and $r.MemberDN -and $r.Membership -ne 'Nested') { $cGm["$($r.GroupDN)|$($r.MemberDN)".ToLowerInvariant()] = $r } }
+    foreach ($k in $cGm.Keys) {
+        if (-not $pGm.ContainsKey($k)) { $r = $cGm[$k]; New-ADAuditChange -Change 'Added' -Severity $(if ("$($r.PrivilegedGroup)" -eq 'True') { 'High' } else { 'Info' }) -Scanner 'GroupMembership' -Target $r.Member -Detail "Added to group $($r.Group) ($($r.Membership))" -Current $r.MemberDN }
+    }
+    foreach ($k in $pGm.Keys) {
+        if (-not $cGm.ContainsKey($k)) { $r = $pGm[$k]; New-ADAuditChange -Change 'Removed' -Severity 'Info' -Scanner 'GroupMembership' -Target $r.Member -Detail "Removed from group $($r.Group)" -Previous $r.MemberDN }
     }
 
     # --- Domain policy values ---
