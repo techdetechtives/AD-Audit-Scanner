@@ -15,6 +15,9 @@
                          stale, Kerberoast / AS-REP, delegation, too many groups, SID history, adminCount
         Groups         - Domain Admins & other privileged groups (direct + nested members),
                          deep / circular group nesting
+        GroupMembership - every group in AD with its members (GroupMembership.csv): custom and
+                         built-in, security and distribution, direct + primary-group members
+                         (+ nested with -IncludeNestedMembers)
         OSInventory    - unsupported / soon-unsupported Windows versions, stale accounts
         LapsBitLocker  - LAPS (legacy + Windows LAPS) coverage, BitLocker key escrow
         DomainControllers - DC inventory: site, IPs, OS, RODC/GC, FSMO roles, redundancy
@@ -63,8 +66,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('DomainPolicy', 'Accounts', 'Groups', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share')]
-    [string[]]$Scanners = @('DomainPolicy', 'Accounts', 'Groups', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share'),
+    [ValidateSet('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share')]
+    [string[]]$Scanners = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share'),
 
     [string]$Server,
     [string]$SearchBase,
@@ -78,6 +81,8 @@ param(
     [int]$PasswordAgeDays = 365,
     [int]$MaxGroupMemberships = 20,
     [int]$MaxNestingDepth = 3,
+    # GroupMembership: also list members inherited through nested groups (with the group they come via)
+    [switch]$IncludeNestedMembers,
     [int]$MaxDomainAdmins = 5,
     # Permissions: don't read GPO folder ACLs in SYSVOL
     [switch]$SkipSysvol,
@@ -114,7 +119,7 @@ Get-ChildItem -Path (Join-Path $here 'Scanners') -Filter '*.ps1' | ForEach-Objec
 
 # Presets: a quick way to pick scanners. An explicit -Scanners wins.
 if ($Preset -and -not $PSBoundParameters.ContainsKey('Scanners')) {
-    $adOnly = @('DomainPolicy', 'Accounts', 'Groups', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions')
+    $adOnly = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions')
     switch ($Preset) {
         'Full' { }
         'ADOnly' { $Scanners = $adOnly }
@@ -125,7 +130,7 @@ if ($Preset -and -not $PSBoundParameters.ContainsKey('Scanners')) {
 # netapi32 helpers (NetLocalGroupGetMembers / NetShareEnum, read-only) are only compiled when needed
 if ($Scanners -contains 'LocalAdmin' -or $Scanners -contains 'Share') { Import-ADAuditNative }
 
-$adScanners = @($Scanners | Where-Object { $_ -in 'DomainPolicy', 'Accounts', 'Groups', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions' })
+$adScanners = @($Scanners | Where-Object { $_ -in 'DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions' })
 $hostScanners = @($Scanners | Where-Object { $_ -in 'Spooler', 'Smb', 'LocalAdmin', 'Share' })
 # Reports stay on this machine: refuse network paths so nothing is written to a DC, share or scanned host
 if ($OutputPath -match '^(\\\\|//)' -or ($OutputPath -match '^[A-Za-z]:' -and ([System.IO.DriveInfo]::new($OutputPath.Substring(0, 1))).DriveType -eq 'Network')) {
@@ -158,7 +163,7 @@ $adScope = $allComputers
 if ($DomainControllersOnly) { $adScope = @($allComputers | Where-Object { $_.IsDomainController }) }
 
 $groupInventory = $null; $privileged = $null
-if (@($Scanners | Where-Object { $_ -in 'Accounts', 'Groups', 'Events', 'Permissions', 'DomainPolicy' }).Count -gt 0) {
+if (@($Scanners | Where-Object { $_ -in 'Accounts', 'Groups', 'GroupMembership', 'Events', 'Permissions', 'DomainPolicy' }).Count -gt 0) {
     Write-Host "[*] Resolving privileged group membership (direct + nested)..."
     $groupInventory = @(Get-ADAuditGroupInventory -Server $Server -SearchBase $SearchBase -Credential $Credential)
     $privileged = Get-ADAuditPrivilegedMembership -Groups $groupInventory -Server $Server -SearchBase $SearchBase -Credential $Credential
@@ -176,6 +181,7 @@ foreach ($s in $adScanners) {
             'LapsBitLocker' { Invoke-ADAuditLapsBitLocker -Computers $adScope -Server $Server -SearchBase $SearchBase -Credential $Credential }
             'DomainControllers' { Invoke-ADAuditDomainControllerScan -Computers $allComputers -Server $Server -Credential $Credential }
             'AuditPolicy' { Invoke-ADAuditAuditPolicyScan -Server $Server -Credential $Credential }
+            'GroupMembership' { Invoke-ADAuditGroupMembershipScan -Server $Server -SearchBase $SearchBase -Credential $Credential -Privileged $privileged -IncludeNestedMembers:$IncludeNestedMembers }
             'Permissions' { Invoke-ADAuditPermissionScan -Privileged $privileged -Server $Server -Credential $Credential -SkipSysvol:$SkipSysvol }
         }
         foreach ($o in $out) { [void]$results.Add($o) }
@@ -333,7 +339,7 @@ $domainName = $null
 try { $domainName = ConvertTo-ADAuditDnsName (Get-ADAuditDefaultNamingContext -Server $Server -Credential $Credential) } catch { }
 $meta = [ordered]@{
     Tool        = 'AD-Audit'
-    Version     = '1.2.0'
+    Version     = '1.3.0'
     Generated   = $started.ToString('yyyy-MM-ddTHH:mm:sszzz')
     DurationSec = [int]((Get-Date) - $started).TotalSeconds
     Domain      = $domainName
@@ -388,6 +394,13 @@ $body = "<h1>AD Audit Summary</h1>$metaHtml" + $scoreHtml + $changesHtml +
     "<h2>High and Medium findings ($(@($top).Count))</h2>" +
     $(if ($top) { ($top | ConvertTo-Html -Fragment) } else { '<p>None.</p>' }) +
     $(if ($Scanners -contains 'Events') { "<h2>Recent High/Medium changes on DCs ($(@($recent).Count))</h2>" + $(if ($recent) { ($recent | ConvertTo-Html -Fragment) } else { '<p>None.</p>' }) } else { '' }) +
+    $(if ($Scanners -contains 'GroupMembership') {
+        $gm = @($flat | Where-Object { $_.Scanner -eq 'GroupMembership' -and $_.Severity -ne 'Error' })
+        $gmGroups = @($gm | ForEach-Object { $_.Group } | Select-Object -Unique).Count
+        $gmEmpty = @($gm | Where-Object { $_.Membership -eq '(empty)' }).Count
+        $gmTop = @($gm | Group-Object Group | Sort-Object Count -Descending | Select-Object -First 15 | ForEach-Object { [pscustomobject]@{ Group = $_.Name; Members = @($_.Group | Where-Object { $_.Member }).Count; Scope = $_.Group[0].GroupScope; Type = $_.Group[0].GroupType } })
+        "<h2>Group membership</h2><p>$gmGroups groups, $(@($gm | Where-Object { $_.Member }).Count) memberships, $gmEmpty empty groups. Every group and member is in <b>GroupMembership.csv</b>.</p><p class='note'>Largest groups:</p>" + ($gmTop | ConvertTo-Html -Fragment)
+    } else { '' }) +
     "<h2>Results by scanner</h2>" + ($matrix | ConvertTo-Html -Fragment)
 ConvertTo-Html -Title 'AD Audit Summary' -Head $css -Body $body | Out-File -FilePath (Join-Path $OutputPath 'Summary.html') -Encoding UTF8
 
