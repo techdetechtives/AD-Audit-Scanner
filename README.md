@@ -28,6 +28,7 @@ The report opens when the run finishes. All results are saved in a new `ADAudit-
 
 - **Summary.html:** the risk score (0–100, lower is better) and each issue with how to fix it.
 - **AllFindings.csv:** every issue, ready to sort and filter in Excel.
+- **GroupMembership.csv:** every group in AD (built-in and custom, security and distribution) with its members, one row per member. Add `-IncludeNestedMembers` to also list members that come in through nested groups.
 
 Run it as a normal domain user; that's enough for the ADOnly run. It only reads, so nothing in AD or on any computer is changed.
 
@@ -88,7 +89,7 @@ From a clone of this repo, `.\Invoke-ADAudit.ps1` works the same way.
 | Preset | Runs | Traffic |
 |---|---|---|
 | `Full` (default) | Every scanner | LDAP/SYSVOL, DC event logs, TCP 445 to active computers |
-| `ADOnly` | DomainPolicy, Accounts, Groups, OSInventory, LapsBitLocker, DomainControllers, AuditPolicy, Permissions | LDAP + SYSVOL only, nothing sent to member hosts |
+| `ADOnly` | DomainPolicy, Accounts, Groups, GroupMembership, OSInventory, LapsBitLocker, DomainControllers, AuditPolicy, Permissions | LDAP + SYSVOL only, nothing sent to member hosts |
 | `DCsOnly` | AD checks + Events, Spooler, SMB on domain controllers only | DCs only |
 | `HostsOnly` | Spooler, Smb, LocalAdmin, Share | TCP 445 to active computers |
 
@@ -137,6 +138,7 @@ A simple routine: run weekly as a scheduled task with `-Baseline` pointing at th
 | DomainPolicy | LDAP | Min password length, history, max age, lockout threshold, MachineAccountQuota, krbtgt password age, Guest enabled, Anonymous/Everyone in Pre-Windows 2000 Compatible Access, functional level, each fine-grained password policy (reversible encryption, admin policy under 14 chars, policies that apply to nothing), admins with only the default policy |
 | Accounts | LDAP | Privileged accounts (direct, nested and via primaryGroupID), service accounts (SPN or name pattern) and gMSAs, password never expires, password not required, reversible encryption, DES-only, never logged on, stale, old passwords, Kerberoastable (SPN on user), AS-REP roastable, unconstrained/constrained delegation (users and non-DC computers), too many group memberships, sIDHistory, orphaned adminCount=1, admins not in Protected Users / not "sensitive", password-like text in description, cleartext passwords in `userPassword` / `unixUserPassword` / `msSFU30Password` / `os400Password`, unexpected primaryGroupID on users and computers |
 | Groups | LDAP | Every member of Administrators, Domain/Enterprise/Schema Admins, Account/Server/Print/Backup Operators, GPO Creator Owners, Key Admins, DnsAdmins, with Direct/Nested; computers, foreign principals, disabled accounts in those groups; operator groups that aren't empty; group nesting deeper than `-MaxNestingDepth`; circular nesting; hidden admin membership via primaryGroupID; more than `-MaxDomainAdmins` enabled users in Domain/Enterprise Admins or Administrators; empty groups and OUs |
+| GroupMembership | LDAP | Inventory of **every group** in the domain with its members, written to `GroupMembership.csv`: group scope (Global / DomainLocal / Universal / Builtin) and type (Security / Distribution), description, managedBy, mail, whether it is a privileged group, direct member count; per member: name, type (user, group, computer, contact, gMSA, foreign principal resolved to DOMAIN\name), enabled, and how it is a member (Direct, PrimaryGroup e.g. Domain Users, or Nested with the group it comes Via when `-IncludeNestedMembers` is set). Empty groups get one row. Inventory only: not scored. With `-Baseline`, members added to or removed from any group are listed in Changes.csv |
 | OSInventory | LDAP | Unsupported / ending-soon Windows versions (built-in lifecycle table, late 2026), stale computer accounts |
 | LapsBitLocker | LDAP | Legacy and Windows LAPS coverage and expiry, BitLocker recovery key escrow (reads timestamps/object existence only, never passwords or keys) |
 | DomainControllers | LDAP + DNS | Every DC with site, IPs, OS, RODC/Global Catalog, FSMO roles. Flags: only one writable DC, DC account not seen for 30+ days, FSMO role held by a deleted DC, leftover NTDS Settings with no DC |
@@ -156,6 +158,7 @@ A simple routine: run weekly as a scheduled task with `-Baseline` pointing at th
 | `-PasswordAgeDays` | 365 | Old password threshold |
 | `-MaxGroupMemberships` | 20 | Flag users in more groups than this |
 | `-MaxNestingDepth` | 3 | Flag groups nested deeper than this |
+| `-IncludeNestedMembers` | off | GroupMembership: also list members inherited through nested groups |
 | `-ServiceAccountPattern` | `^(svc\|srv\|sa\|sql\|app\|service)[-_.]...` | Regex for service-account naming in your org |
 | `-Throttle` | 16 | Hosts scanned in parallel |
 | `-TimeoutSeconds` / `-NetworkTimeoutMs` | 120 / 3000 | Per-host and per-connection timeouts |
