@@ -8,6 +8,8 @@
     AllFindings.csv (one row per issue, with category and remediation),
     results.json and Summary.html (risk scores, changes, findings) to the output folder.
     With -Baseline it also writes Changes.csv: what changed since a previous run.
+    When an AD scanner runs it also writes AD_Audit_Export.xlsx, a review workbook (inactive
+    users/computers, password never expires, privileged groups); -NoExcel turns it off.
 
       AD-only (LDAP reads, nothing sent to hosts):
         DomainPolicy   - password/lockout policy, MachineAccountQuota, krbtgt age, Guest, Pre-Win2000 access
@@ -22,8 +24,12 @@
         LapsBitLocker  - LAPS (legacy + Windows LAPS) coverage, BitLocker key escrow
         DomainControllers - DC inventory: site, IPs, OS, RODC/GC, FSMO roles, redundancy
         AuditPolicy    - audit policy applied to DCs by GPO (read from SYSVOL), missing subcategories
+        GpoSettings    - security settings in linked GPOs (SYSVOL): LDAP signing / channel binding and
+                         NTLMv1 on DCs, Kerberos armoring, WSUS over HTTP, Defender ASR, NetCease,
+                         RDP session limits, script-engine firewall rules, script file associations
         Permissions    - DCSync rights, dangerous ACEs / owners on Tier-0 objects, GPO edit rights
-                         (AD + SYSVOL), LAPS and gMSA password readers
+                         (AD + SYSVOL), LAPS and gMSA password readers, Key Admins on the domain root,
+                         OUs without deletion protection, DNS zones writable by Authenticated Users
 
       Per-DC (read-only Security log query over RPC):
         Events         - account / group / SID history / DSRM / delegation / ACL changes in the
@@ -66,8 +72,8 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share')]
-    [string[]]$Scanners = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share'),
+    [ValidateSet('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'GpoSettings', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share')]
+    [string[]]$Scanners = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'GpoSettings', 'Permissions', 'Events', 'Spooler', 'Smb', 'LocalAdmin', 'Share'),
 
     [string]$Server,
     [string]$SearchBase,
@@ -105,6 +111,11 @@ param(
     # DCsOnly: AD checks plus Events/Spooler/SMB on DCs only | HostsOnly: per-host scanners
     [ValidateSet('Full', 'ADOnly', 'DCsOnly', 'HostsOnly')][string]$Preset,
 
+    # Excel review workbook (AD_Audit_Export.xlsx): accounts with no logon for this many days count as inactive
+    [ValidateRange(1, 3650)][int]$InactiveDays = 180,
+    # Don't write AD_Audit_Export.xlsx
+    [switch]$NoExcel,
+
     # Open Summary.html when the run finishes
     [switch]$OpenReport
 )
@@ -113,13 +124,13 @@ $ErrorActionPreference = 'Stop'
 
 #region loader  (removed by build/Build-Package.ps1: the packaged script and module contain these files inline)
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
-foreach ($lib in 'Common', 'Native', 'Acl', 'Compare', 'Remediation') { . (Join-Path $here "lib\$lib.ps1") }
+foreach ($lib in 'Common', 'Native', 'Acl', 'Compare', 'Remediation', 'Export', 'Xlsx') { . (Join-Path $here "lib\$lib.ps1") }
 Get-ChildItem -Path (Join-Path $here 'Scanners') -Filter '*.ps1' | ForEach-Object { . $_.FullName }
 #endregion loader
 
 # Presets: a quick way to pick scanners. An explicit -Scanners wins.
 if ($Preset -and -not $PSBoundParameters.ContainsKey('Scanners')) {
-    $adOnly = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions')
+    $adOnly = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'GpoSettings', 'Permissions')
     switch ($Preset) {
         'Full' { }
         'ADOnly' { $Scanners = $adOnly }
@@ -130,7 +141,7 @@ if ($Preset -and -not $PSBoundParameters.ContainsKey('Scanners')) {
 # netapi32 helpers (NetLocalGroupGetMembers / NetShareEnum, read-only) are only compiled when needed
 if ($Scanners -contains 'LocalAdmin' -or $Scanners -contains 'Share') { Import-ADAuditNative }
 
-$adScanners = @($Scanners | Where-Object { $_ -in 'DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'Permissions' })
+$adScanners = @($Scanners | Where-Object { $_ -in 'DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'DomainControllers', 'AuditPolicy', 'GpoSettings', 'Permissions' })
 $hostScanners = @($Scanners | Where-Object { $_ -in 'Spooler', 'Smb', 'LocalAdmin', 'Share' })
 # Reports stay on this machine: refuse network paths so nothing is written to a DC, share or scanned host
 if ($OutputPath -match '^(\\\\|//)' -or ($OutputPath -match '^[A-Za-z]:' -and ([System.IO.DriveInfo]::new($OutputPath.Substring(0, 1))).DriveType -eq 'Network')) {
@@ -182,6 +193,7 @@ foreach ($s in $adScanners) {
             'DomainControllers' { Invoke-ADAuditDomainControllerScan -Computers $allComputers -Server $Server -Credential $Credential }
             'AuditPolicy' { Invoke-ADAuditAuditPolicyScan -Server $Server -Credential $Credential }
             'GroupMembership' { Invoke-ADAuditGroupMembershipScan -Server $Server -SearchBase $SearchBase -Credential $Credential -Privileged $privileged -IncludeNestedMembers:$IncludeNestedMembers }
+            'GpoSettings' { Invoke-ADAuditGpoSettingsScan -Server $Server -Credential $Credential }
             'Permissions' { Invoke-ADAuditPermissionScan -Privileged $privileged -Server $Server -Credential $Credential -SkipSysvol:$SkipSysvol }
         }
         foreach ($o in $out) { [void]$results.Add($o) }
@@ -339,7 +351,7 @@ $domainName = $null
 try { $domainName = ConvertTo-ADAuditDnsName (Get-ADAuditDefaultNamingContext -Server $Server -Credential $Credential) } catch { }
 $meta = [ordered]@{
     Tool        = 'AD-Audit'
-    Version     = '1.3.0'
+    Version     = '1.4.0'
     Generated   = $started.ToString('yyyy-MM-ddTHH:mm:sszzz')
     DurationSec = [int]((Get-Date) - $started).TotalSeconds
     Domain      = $domainName
@@ -350,6 +362,18 @@ $meta = [ordered]@{
     Parameters  = [ordered]@{ ActiveDays = $ActiveDays; PasswordAgeDays = $PasswordAgeDays; MaxGroupMemberships = $MaxGroupMemberships; MaxNestingDepth = $MaxNestingDepth; EventDays = $EventDays; DomainControllersOnly = [bool]$DomainControllersOnly; ComputerName = @($ComputerName) }
 }
 [ordered]@{ Meta = $meta; Results = @($flat) } | ConvertTo-Json -Depth 6 | Out-File -FilePath (Join-Path $OutputPath 'results.json') -Encoding UTF8
+
+# Excel review workbook (inactive users/computers, password never expires, privileged groups)
+$xlsxPath = $null
+if ($adScanners.Count -gt 0 -and -not $NoExcel) {
+    try {
+        Write-Host "[*] Writing AD_Audit_Export.xlsx (inactive = no logon in $InactiveDays days)..."
+        $sheets = Get-ADAuditExportData -Server $Server -SearchBase $SearchBase -Credential $Credential -InactiveDays $InactiveDays
+        $xlsxPath = Export-ADAuditXlsx -Path (Join-Path $OutputPath 'AD_Audit_Export.xlsx') -Sheets $sheets
+        Write-Host ("[+] " + (($sheets | ForEach-Object { "$($_.Name): $(@($_.Rows).Count)" }) -join ' | '))
+    }
+    catch { Write-Warning "Excel export failed: $($_.Exception.Message)" }
+}
 
 # Changes since baseline
 $changes = @()

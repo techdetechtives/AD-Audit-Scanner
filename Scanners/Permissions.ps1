@@ -16,6 +16,9 @@
                       High when the GPO applies to DCs or the whole domain
       LAPS readers    who can read LAPS passwords on the domain root, OUs and CN=Computers
       gMSA readers    who can retrieve gMSA passwords (msDS-GroupMSAMembership)
+      Key Admins      Key Admins / Enterprise Key Admins with write-all on the domain root (2016 adprep bug)
+      OU protection   OUs without 'Protect from accidental deletion'
+      DNS zones       zones where Authenticated Users / Everyone / Domain Users can create records
 
     Only Allow ACEs are evaluated; Deny ACEs are ignored, so a finding may be
     blocked by a Deny in rare cases. Group membership of the principal is not
@@ -364,4 +367,65 @@ function Invoke-ADAuditPermissionScan {
         }
     }
     catch { Out-Perm '(gMSA)' 'Info' "gMSA query failed: $($_.Exception.Message)" ([ordered]@{ Check = 'GmsaRead' }) }
+
+    # ---------- 7. Key Admins / Enterprise Key Admins on the domain root (bogus 2016 adprep) ----------
+    # They should only write msDS-KeyCredentialLink; an early Windows Server 2016 adprep granted them all attributes.
+    if ($parsedDomain) {
+        $keyAdmins = @{}
+        if ($domainSid) { $keyAdmins["$domainSid-526"] = 'Key Admins' }
+        if ($rootSid) { $keyAdmins["$rootSid-527"] = 'Enterprise Key Admins' }
+        foreach ($a in $parsedDomain.Aces) {
+            if (-not $a.Allow -or $a.InheritOnly -or -not $keyAdmins.ContainsKey([string]$a.Sid)) { continue }
+            $m = [int64]$a.Mask
+            $full = ($m -band 0x10000000) -or (($m -band 0xF01FF) -eq 0xF01FF) -or (($m -band 0x20) -and -not $a.ObjectType)
+            if (-not $full) { continue }
+            Out-Perm $domain 'Medium' "$($keyAdmins[[string]$a.Sid]) can write all attributes of the domain root (bogus Windows Server 2016 adprep; should be msDS-KeyCredentialLink only)" ([ordered]@{
+                Check = 'KeyAdmins'; Principal = $keyAdmins[[string]$a.Sid]; PrincipalSid = $a.Sid; Rights = ('0x{0:X}' -f $m); ObjectKind = 'Domain'; ObjectDN = $nc
+            })
+        }
+    }
+
+    # ---------- 8. OUs not protected from accidental deletion ----------
+    # 'Protect from accidental deletion' = Deny Everyone DELETE (0x10000) + DELETE_TREE (0x40) on the OU
+    try {
+        $unprotected = 0
+        foreach ($ou in (Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase $nc -Filter '(objectCategory=organizationalUnit)' -Properties 'distinguishedName', 'name' -SecurityDescriptor)) {
+            $parsed = Get-Parsed $ou
+            if (-not $parsed) { continue }
+            $protected = @($parsed.Aces | Where-Object { -not $_.Allow -and $_.Sid -eq 'S-1-1-0' -and -not $_.InheritOnly -and (([int64]$_.Mask -band 0x10040) -eq 0x10040) }).Count -gt 0
+            if ($protected) { continue }
+            $unprotected++
+            Out-Perm ([string]$ou.name) 'Low' 'OU not protected from accidental deletion' ([ordered]@{ Check = 'OUProtection'; ObjectKind = 'OU'; ObjectDN = [string]$ou.distinguishedName })
+        }
+        if ($unprotected -eq 0) { Out-Perm $domain 'OK' '' ([ordered]@{ Check = 'OUProtection' }) }
+    }
+    catch { Out-Perm '(OUs)' 'Info' "OU protection check failed: $($_.Exception.Message)" ([ordered]@{ Check = 'OUProtection' }) }
+
+    # ---------- 9. DNS zones where broad groups can create records (ADIDNS spoofing, WPAD) ----------
+    $dnsNodeGuid = 'e0fa1e8c-9b45-11d0-afdd-00c04fd930c9'
+    $zoneBases = @("DC=DomainDnsZones,$nc", "CN=MicrosoftDNS,CN=System,$nc")
+    if ($rootDse.RootDomainNamingContext) { $zoneBases += "DC=ForestDnsZones,$($rootDse.RootDomainNamingContext)" }
+    foreach ($zb in $zoneBases) {
+        try {
+            foreach ($z in (Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase $zb -Filter '(objectClass=dnsZone)' -Properties 'distinguishedName', 'name' -SecurityDescriptor)) {
+                $zn = [string]$z.name
+                if ($zn -in 'RootDNSServers', '..TrustAnchors' -or $zn -like '..InProgress*') { continue }
+                $parsed = Get-Parsed $z
+                if (-not $parsed) { continue }
+                $who = @()
+                foreach ($a in $parsed.Aces) {
+                    if (-not $a.Allow -or $a.InheritOnly -or -not (Test-ADAuditBroadSid ([string]$a.Sid))) { continue }
+                    $m = [int64]$a.Mask
+                    $canCreate = ($m -band 0x10000000) -or ($m -band 0x40000000) -or (($m -band 0x1) -and ((-not $a.ObjectType) -or $a.ObjectType -eq $dnsNodeGuid))
+                    if ($canCreate) { $who += (Resolve-ADAuditSid -Resolver $resolve -Sid $a.Sid) }
+                }
+                if ($who) {
+                    Out-Perm $zn 'Low' "$((@($who | Select-Object -Unique)) -join ', ') can create DNS records in zone $zn (ADIDNS spoofing, e.g. WPAD / wildcard records)" ([ordered]@{
+                        Check = 'DnsZone'; Principal = (@($who | Select-Object -Unique) -join ', '); Rights = 'CreateChild'; ObjectKind = 'dnsZone'; ObjectDN = [string]$z.distinguishedName
+                    })
+                }
+            }
+        }
+        catch { }   # partition not present / not readable from this DC
+    }
 }

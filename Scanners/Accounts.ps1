@@ -14,6 +14,8 @@
       Password-like text in the description field
       Cleartext password attributes (userPassword, unixUserPassword, msSFU30Password, os400Password)
       Unexpected primaryGroupID (hidden group membership) on users and computers
+      Service accounts without Kerberos AES, admin passwords older than 3 years
+      Share of inactive users (> 25%) and inactive admins (> 30%)
 
     Only accounts with at least one issue, plus all privileged and service accounts,
     are written out (so the CSV doubles as a privileged/service account inventory).
@@ -30,13 +32,17 @@ function Invoke-ADAuditAccountScan {
         [int]$NeverLoggedOnGraceDays = 30,
         [int]$PasswordAgeDays = 365,
         [int]$MaxGroupMemberships = 20,
-        [string]$ServiceAccountPattern = '^(svc|srv|sa|sql|app|service)[-_.]|[-_.](svc|service|sa)$|^svc'
+        [string]$ServiceAccountPattern = '^(svc|srv|sa|sql|app|service)[-_.]|[-_.](svc|service|sa)$|^svc',
+        [int]$AdminPasswordMaxAgeDays = 1095,
+        [int]$MaxInactiveUserPercent = 25,
+        [int]$MaxInactiveAdminPercent = 30
     )
 
     $now = [DateTime]::UtcNow
+    $userTotal = 0; $userInactive = 0; $adminTotal = 0; $adminInactive = 0
     $props = 'sAMAccountName', 'displayName', 'distinguishedName', 'userAccountControl', 'lastLogonTimestamp', 'pwdLastSet',
              'whenCreated', 'servicePrincipalName', 'memberOf', 'adminCount', 'sIDHistory', 'description', 'msDS-AllowedToDelegateTo',
-             'primaryGroupID', 'objectSid', 'userPassword', 'unixUserPassword', 'msSFU30Password', 'os400Password'
+             'primaryGroupID', 'objectSid', 'userPassword', 'unixUserPassword', 'msSFU30Password', 'os400Password', 'msDS-SupportedEncryptionTypes'
     $filter = '(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))'
     $privilegedRids = 512, 516, 518, 519, 520, 521, 526, 527, 498
     # Adds to the $sev / $issues lists of the current loop iteration (dynamic scope)
@@ -62,6 +68,11 @@ function Invoke-ADAuditAccountScan {
         $issues = New-Object System.Collections.Generic.List[string]
         $sev = New-Object System.Collections.Generic.List[string]
 
+        # Inactive ratios (PingCastle S-Inactive / P-Inactive)
+        $isInactive = $(if ($lastLogon) { ($now - $lastLogon).TotalDays -gt $ActiveDays } else { -not $created -or ($now - $created).TotalDays -gt $NeverLoggedOnGraceDays })
+        $userTotal++; if ($isInactive) { $userInactive++ }
+        if ($isPriv) { $adminTotal++; if ($isInactive) { $adminInactive++ } }
+
         if ($uac -band 0x400000) { Add-Issue 'High' 'Kerberos pre-auth not required (AS-REP roastable)' }
         if ($uac -band 0x80) { Add-Issue 'High' 'Reversible password encryption enabled' }
         if ($uac -band 0x20) { Add-Issue $(if ($isPriv) { 'High' } else { 'Medium' }) 'Password not required (PASSWD_NOTREQD)' }
@@ -71,6 +82,9 @@ function Invoke-ADAuditAccountScan {
         elseif (@($u.'msDS-AllowedToDelegateTo' | Where-Object { $_ }).Count -gt 0) { Add-Issue 'Low' 'Constrained delegation configured' }
         if ($spns.Count -gt 0 -and $sam -ne 'krbtgt') {
             Add-Issue $(if ($isPriv) { 'High' } else { 'Medium' }) $(if ($isPriv) { 'Privileged account has SPN (Kerberoastable)' } else { 'User account has SPN (Kerberoastable) - consider gMSA' })
+            $et = $u.'msDS-SupportedEncryptionTypes'
+            if ($null -eq $et) { Add-Issue 'Low' 'Kerberos AES not enabled for service account (msDS-SupportedEncryptionTypes not set; RC4 service tickets)' }
+            elseif (([int]$et -band 0x18) -eq 0) { Add-Issue 'Low' "Kerberos AES not enabled for service account (msDS-SupportedEncryptionTypes = $et; RC4 service tickets)" }
         }
         if ($neverExpires) {
             Add-Issue $(if ($isPriv) { 'High' } elseif ($isSvc) { 'Medium' } else { 'Low' }) 'Password never expires'
@@ -84,6 +98,7 @@ function Invoke-ADAuditAccountScan {
             Add-Issue $(if ($isPriv) { 'Medium' } else { 'Low' }) ("No logon in {0} days (stale)" -f [int]($now - $lastLogon).TotalDays)
         }
         if ($null -ne $u.pwdLastSet -and [Int64]"$($u.pwdLastSet)" -eq 0) { Add-Issue 'Info' 'Must change password at next logon' }
+        elseif ($isPriv -and $pwdAge -and $pwdAge -gt $AdminPasswordMaxAgeDays) { Add-Issue 'High' "Password is $pwdAge days old (admin, over $([int]($AdminPasswordMaxAgeDays / 365)) years)" }
         elseif ($pwdAge -and $pwdAge -gt $PasswordAgeDays) {
             Add-Issue $(if ($isPriv -or $isSvc) { 'Medium' } else { 'Low' }) "Password is $pwdAge days old"
         }
@@ -126,6 +141,20 @@ function Invoke-ADAuditAccountScan {
             PrimaryGroupId       = $pgid
             DistinguishedName    = $dn
             IssueSeverity        = (@($sev) -join ';')
+        })
+    }
+
+    # Share of inactive accounts (enabled users; inactive = no logon in -ActiveDays, or never after the grace period)
+    if ($userTotal -gt 0) {
+        $pct = [int][math]::Round(100 * $userInactive / $userTotal)
+        New-ADAuditResult -Scanner 'Accounts' -Target '(all enabled users)' -Severity $(if ($pct -gt $MaxInactiveUserPercent) { 'Medium' } else { 'OK' }) -Finding $(if ($pct -gt $MaxInactiveUserPercent) { "$pct% of enabled users are inactive ($userInactive of $userTotal; limit $MaxInactiveUserPercent%)" } else { '' }) -Data ([ordered]@{
+            ObjectType = 'summary'; Inactive = $userInactive; Total = $userTotal; Percent = $pct
+        })
+    }
+    if ($adminTotal -gt 0) {
+        $pct = [int][math]::Round(100 * $adminInactive / $adminTotal)
+        New-ADAuditResult -Scanner 'Accounts' -Target '(admin accounts)' -Severity $(if ($pct -gt $MaxInactiveAdminPercent) { 'High' } else { 'OK' }) -Finding $(if ($pct -gt $MaxInactiveAdminPercent) { "$pct% of enabled admin accounts are inactive ($adminInactive of $adminTotal; limit $MaxInactiveAdminPercent%)" } else { '' }) -Data ([ordered]@{
+            ObjectType = 'summary'; Inactive = $adminInactive; Total = $adminTotal; Percent = $pct
         })
     }
 

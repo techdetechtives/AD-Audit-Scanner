@@ -10,9 +10,9 @@
       scanner (activity, not posture) are not scored.
 #>
 
-$script:ADAuditCategories = @('Privileged Access', 'Permissions', 'Kerberos & Delegation', 'Passwords & Credentials', 'Host Hardening', 'Monitoring & Audit', 'Stale Objects & Hygiene')
+$script:ADAuditCategories = @('Privileged Access', 'Permissions', 'Kerberos & Delegation', 'Passwords & Credentials', 'Host Hardening', 'Monitoring & Audit', 'Backup & Recovery', 'Stale Objects & Hygiene')
 $script:ADAuditScannerCategory = @{
-    Accounts = 'Passwords & Credentials'; Groups = 'Privileged Access'; DomainPolicy = 'Passwords & Credentials'; OSInventory = 'Host Hardening'
+    Accounts = 'Passwords & Credentials'; Groups = 'Privileged Access'; DomainPolicy = 'Passwords & Credentials'; OSInventory = 'Host Hardening'; GpoSettings = 'Host Hardening'
     LapsBitLocker = 'Passwords & Credentials'; DomainControllers = 'Stale Objects & Hygiene'; AuditPolicy = 'Monitoring & Audit'; Events = 'Recent Changes'
     Spooler = 'Host Hardening'; Smb = 'Host Hardening'; LocalAdmin = 'Host Hardening'; Share = 'Permissions'; Permissions = 'Permissions'
 }
@@ -28,6 +28,11 @@ $script:ADAuditRules = @(
     @{ T = 'LAPS password readers'; C = 'Permissions'; P = '^Can read LAPS passwords'; R = 'Limit LAPS password read to dedicated admin groups per tier (Set-LapsADReadPasswordPermission / Set-AdmPwdReadPasswordPermission).' }
     @{ T = 'gMSA password readers'; C = 'Permissions'; P = 'gMSA password|password of privileged gMSA'; R = 'Limit PrincipalsAllowedToRetrieveManagedPassword to the servers that run the service.' }
     @{ T = 'Anyone can join computers (MachineAccountQuota)'; C = 'Permissions'; P = 'can join up to'; R = 'Set ms-DS-MachineAccountQuota to 0 and delegate computer joins to a specific group.' }
+    @{ T = 'Key Admins rights on domain root'; C = 'Permissions'; P = 'Key Admins can write all attributes of the domain root'; R = 'Replace the ACE with one that grants Read/Write Property on msDS-KeyCredentialLink only (see Microsoft KB on the Windows Server 2016 adprep Key Admins issue).' }
+    @{ T = 'Anonymous LDAP operations (dSHeuristics)'; C = 'Permissions'; P = 'Anonymous LDAP operations allowed'; R = 'Set the 7th character of dSHeuristics back to 0 (CN=Directory Service,CN=Windows NT,CN=Services,CN=Configuration).' }
+    @{ T = 'CVE-2021-42291 mitigation (dSHeuristics)'; C = 'Permissions'; P = 'CVE-2021-42291'; R = 'Install current DC updates and set the 28th character of dSHeuristics to 1 to enforce the LDAP add/modify security checks (KB5008383).' }
+    @{ T = 'Authenticated Users can create DNS records'; C = 'Permissions'; P = 'can create DNS records in zone'; R = 'Remove Create all child objects for Authenticated Users on AD-integrated zones (use DHCP dynamic updates or explicit groups); add a static WPAD record or a global query block list.' }
+    @{ T = 'Pre-Windows 2000 group contains Authenticated Users'; C = 'Permissions'; P = 'Authenticated Users in Pre-Windows 2000'; R = 'Remove Authenticated Users from Pre-Windows 2000 Compatible Access after testing (legacy NT4-era apps and some RAS / SQL setups need it).' }
     @{ T = 'Anonymous AD enumeration'; C = 'Permissions'; P = 'Pre-Windows 2000 Compatible Access'; R = 'Remove Anonymous Logon and Everyone from Pre-Windows 2000 Compatible Access.' }
     @{ T = 'Share readable by scanning account'; C = 'Permissions'; P = 'Share root listable'; R = 'Review share and NTFS permissions; remove Everyone, Authenticated Users and Domain Users where not needed.' }
     # --- Privileged access ---
@@ -40,7 +45,9 @@ $script:ADAuditRules = @(
     @{ T = 'Disabled account in admin group'; C = 'Privileged Access'; P = 'Disabled account still in privileged group'; R = 'Remove disabled accounts from admin groups.' }
     @{ T = 'Admins not in Protected Users'; C = 'Privileged Access'; P = 'not in Protected Users'; R = 'Add admin accounts to Protected Users (test first: blocks NTLM, delegation, DES/RC4 and cached logons).' }
     @{ T = "Admins not 'sensitive and cannot be delegated'"; C = 'Privileged Access'; P = 'sensitive and cannot be delegated'; R = "Set 'Account is sensitive and cannot be delegated' on all admin accounts." }
-    @{ T = 'SID history'; C = 'Privileged Access'; P = 'sIDHistory|SID history'; R = 'Remove sIDHistory after migration; keep SID filtering enabled on trusts.' }
+    @{ T = 'Admin passwords older than 3 years'; C = 'Privileged Access'; P = '^Password is .* days old \(admin, over'; R = 'Change admin passwords now and at least yearly; use separate admin accounts and gMSAs for services.' }
+    @{ T = 'Many inactive admin accounts'; C = 'Privileged Access'; P = 'of enabled admin accounts are inactive'; R = 'Remove unused accounts from admin groups and disable them; review admin group membership regularly.' }
+    @{ T = 'SID history'; C = 'Privileged Access'; P = '^sIDHistory present'; R = 'Remove sIDHistory after migration; keep SID filtering enabled on trusts.' }
     @{ T = 'Guest account enabled'; C = 'Privileged Access'; P = 'Built-in Guest .* is enabled'; R = 'Disable the Guest account.' }
     # --- Kerberos & delegation ---
     @{ T = 'AS-REP roastable accounts'; C = 'Kerberos & Delegation'; P = 'pre-auth not required|Require Preauth enabled'; R = "Clear 'Do not require Kerberos preauthentication'. If an app needs it, give the account a long random password." }
@@ -50,6 +57,8 @@ $script:ADAuditRules = @(
     @{ T = 'Kerberoastable admin accounts'; C = 'Kerberos & Delegation'; P = 'Privileged account has SPN'; R = 'Remove SPNs from admin accounts; run services as gMSAs.' }
     @{ T = 'Kerberoastable user accounts'; C = 'Kerberos & Delegation'; P = 'has SPN|SPN added on user'; R = 'Move the service to a gMSA, or use a 25+ character random password and AES only.' }
     @{ T = 'DES-only Kerberos'; C = 'Kerberos & Delegation'; P = 'DES-only|Use DES Key Only'; R = "Clear 'Use only Kerberos DES encryption types'; use AES." }
+    @{ T = 'Service accounts without Kerberos AES'; C = 'Kerberos & Delegation'; P = 'Kerberos AES not enabled'; R = "Set msDS-SupportedEncryptionTypes to 0x18 (AES128+AES256) on the account ('This account supports Kerberos AES 128/256 bit encryption'), then reset its password so AES keys exist." }
+    @{ T = 'Kerberos armoring (FAST) not enabled'; C = 'Kerberos & Delegation'; P = 'Kerberos armoring'; R = "Enable 'KDC support for claims, compound authentication and Kerberos armoring' (Supported) on DCs and 'Kerberos client support for claims, compound authentication and Kerberos armoring' on clients." }
     @{ T = 'Old krbtgt password'; C = 'Kerberos & Delegation'; P = 'krbtgt password'; R = 'Reset the krbtgt password twice, waiting for replication in between (e.g. Microsoft New-KrbtgtKeys.ps1).' }
     # --- Passwords & credentials ---
     @{ T = 'Cleartext password attributes'; C = 'Passwords & Credentials'; P = 'Cleartext password stored'; R = 'Clear the attribute and change the password; these attributes are readable by most users.' }
@@ -59,6 +68,8 @@ $script:ADAuditRules = @(
     @{ T = 'Password never expires'; C = 'Passwords & Credentials'; P = 'Password never expires'; R = "Turn off 'Password never expires'; for service accounts use gMSAs (automatic rotation)." }
     @{ T = 'Old passwords'; C = 'Passwords & Credentials'; P = '^Password is .* days old'; R = 'Rotate the password; move service accounts to gMSAs.' }
     @{ T = 'No admin password policy'; C = 'Passwords & Credentials'; P = 'Admins only have the default password policy|Admin fine-grained policy'; R = 'Create a fine-grained password policy for admin groups with 14+ characters.' }
+    @{ T = 'No service account password policy'; C = 'Passwords & Credentials'; P = 'No fine-grained password policy for service accounts'; R = 'Create a fine-grained password policy (min length 20+) for a group holding the remaining user-based service accounts; move what you can to gMSAs.' }
+    @{ T = 'Smart card password rotation'; C = 'Passwords & Credentials'; P = 'Smart-card-only accounts do not get automatic password rotation'; R = 'Set msDS-ExpirePasswordsOnSmartCardOnlyAccounts to TRUE on the domain object (needs Windows Server 2016 functional level).' }
     @{ T = 'Weak default password policy'; C = 'Passwords & Credentials'; P = 'minimum length is|^Password history is'; R = 'Minimum length 12+ (14+ for admins), history 24; use fine-grained policies where needed.' }
     @{ T = 'No account lockout'; C = 'Passwords & Credentials'; P = 'No account lockout'; R = 'Set an account lockout threshold (e.g. 10) to slow password spraying.' }
     @{ T = 'Computers without LAPS'; C = 'Passwords & Credentials'; P = 'No LAPS'; R = 'Deploy Windows LAPS to all workstations and member servers.' }
@@ -72,10 +83,24 @@ $script:ADAuditRules = @(
     @{ T = 'Unsupported operating systems'; C = 'Host Hardening'; P = 'Out of support since'; R = 'Upgrade, or isolate the host until it can be replaced; it gets no security updates.' }
     @{ T = 'OS support ending soon'; C = 'Host Hardening'; P = 'Support ends'; R = 'Plan the upgrade before the end-of-support date.' }
     @{ T = 'No BitLocker key in AD'; C = 'Host Hardening'; P = 'No BitLocker recovery key'; R = 'Enable BitLocker and back up recovery keys to AD.' }
+    @{ T = 'LDAP signing not required on DCs'; C = 'Host Hardening'; P = 'LDAP signing not required'; R = "Set 'Domain controller: LDAP server signing requirements' to 'Require signing' in the DC GPO; first find unsigned binds with event 2889 (Directory Service log, LDAP Interface Events logging = 2)." }
+    @{ T = 'LDAPS channel binding not enforced'; C = 'Host Hardening'; P = 'LDAPS channel binding not enforced'; R = "Set 'Domain controller: LDAP server channel binding token requirements' to 'Always' after checking event 3039 for incompatible clients." }
+    @{ T = 'NTLMv1 / LM accepted by DCs'; C = 'Host Hardening'; P = 'LmCompatibilityLevel'; R = "Set 'Network security: LAN Manager authentication level' to 'Send NTLMv2 response only. Refuse LM & NTLM' on DCs, after finding NTLMv1 users (event 4624, Package Name = NTLM V1)." }
+    @{ T = 'WSUS over HTTP'; C = 'Host Hardening'; P = 'WSUS server uses unencrypted HTTP'; R = 'Configure WSUS with TLS (https://, port 8531) and update the GPO URL.' }
+    @{ T = 'Defender ASR rules'; C = 'Host Hardening'; P = 'Defender ASR|Microsoft Defender ASR'; R = 'Deploy the standard ASR rules in Audit, review events 1121/1122, then switch them to Block (GPO: Windows Defender Exploit Guard > Attack Surface Reduction).' }
+    @{ T = 'NetSessionEnum not restricted (NetCease)'; C = 'Host Hardening'; P = 'restricts NetSessionEnum'; R = 'Restrict SrvsvcSessionInfo (NetCease script or GPP registry) so only admins can enumerate sessions; Windows Server 2025 / Windows 11 24H2 do this by default.' }
+    @{ T = 'No RDP session time limits'; C = 'Host Hardening'; P = 'RDP idle / disconnected session'; R = "Set 'Set time limit for active but idle' and 'disconnected' Remote Desktop sessions (e.g. 2-4 hours) in a GPO." }
+    @{ T = 'Script engines can reach the Internet'; C = 'Host Hardening'; P = 'blocks outbound Internet access for script engines'; R = 'Add outbound Windows Firewall block rules (GPO) for wscript, cscript, mshta and PowerShell to Internet addresses.' }
+    @{ T = 'Scripts run on double-click'; C = 'Host Hardening'; P = 'Script files still run with Windows Script Host'; R = 'Use GPP Folder Options to open .js, .jse, .vbs, .vbe, .wsf, .wsh and .hta with Notepad.' }
     # --- Monitoring & audit ---
     @{ T = 'Missing DC audit policy'; C = 'Monitoring & Audit'; P = 'not audited'; R = "Enable the subcategory under Advanced Audit Policy Configuration in the DC GPO, and set 'Audit: Force audit policy subcategory settings' to Enabled." }
     @{ T = 'Short Security log retention'; C = 'Monitoring & Audit'; P = 'Security log max size|Security log only covers'; R = 'Raise the DC Security log size (1-4 GB) and forward logs to a SIEM.' }
+    # --- Backup & recovery ---
+    @{ T = 'No recent AD backup'; C = 'Backup & Recovery'; P = 'AD backup'; R = 'Run a system-state backup of at least two DCs every week (Windows Server Backup or your backup product) and test a restore.' }
+    @{ T = 'AD Recycle Bin not enabled'; C = 'Backup & Recovery'; P = 'Recycle Bin is not enabled'; R = 'Enable-ADOptionalFeature "Recycle Bin Feature" (forest functional level 2008 R2+; cannot be undone).' }
+    @{ T = 'OUs not protected from deletion'; C = 'Backup & Recovery'; P = 'not protected from accidental deletion'; R = "Tick 'Protect object from accidental deletion' on the OUs (Set-ADOrganizationalUnit -ProtectedFromAccidentalDeletion `$true)." }
     # --- Stale objects & hygiene ---
+    @{ T = 'Many inactive user accounts'; C = 'Stale Objects & Hygiene'; P = 'of enabled users are inactive'; R = 'Disable accounts unused for 90+ days and delete after a grace period; automate it.' }
     @{ T = 'FSMO role on deleted DC'; C = 'Stale Objects & Hygiene'; P = 'held by a deleted DC'; R = 'Seize the role to a live DC (Move-ADDirectoryServerOperationMasterRole -Force) and clean up metadata.' }
     @{ T = 'Stale or leftover DCs'; C = 'Stale Objects & Hygiene'; P = 'DC account not seen|DC account has never|leftover metadata|No site server object'; R = 'If the DC was removed, run metadata cleanup; otherwise check replication.' }
     @{ T = 'Single writable DC'; C = 'Stale Objects & Hygiene'; P = 'writable DC in the domain'; R = 'Add a second writable DC.' }

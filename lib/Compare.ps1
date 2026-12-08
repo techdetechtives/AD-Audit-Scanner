@@ -15,7 +15,7 @@
     is not compared.
 #>
 
-$script:ADAuditAdScannerNames = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'AuditPolicy', 'DomainControllers', 'Permissions')
+$script:ADAuditAdScannerNames = @('DomainPolicy', 'Accounts', 'Groups', 'GroupMembership', 'OSInventory', 'LapsBitLocker', 'AuditPolicy', 'GpoSettings', 'DomainControllers', 'Permissions')
 $script:ADAuditNotCompared = @('Events', 'Runner', 'Reachability')
 
 function Read-ADAuditRun {

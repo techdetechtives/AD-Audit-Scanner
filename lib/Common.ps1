@@ -29,7 +29,9 @@ function New-ADAuditDirectoryEntry {
     # arguments, and an empty user name makes ADSI bind ANONYMOUSLY (searches then fail
     # with "An operations error occurred"). Bind as the current user, then set the flags.
     $entry = New-Object System.DirectoryServices.DirectoryEntry($Path)
-    $entry.AuthenticationType = $auth
+    # Set through psbase: the PowerShell ADSI adapter would otherwise treat AuthenticationType
+    # as an LDAP attribute, bind first, and fail on some objects (e.g. Password Settings Container)
+    $entry.psbase.AuthenticationType = $auth
     return $entry
 }
 
