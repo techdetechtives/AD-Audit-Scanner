@@ -62,7 +62,7 @@ $deniedMethods = @(
     'WriteAllText', 'WriteAllBytes', 'WriteAllLines', 'AppendAllText', 'AppendAllLines', 'Delete', 'Create', 'CreateDirectory', 'Move', 'Replace',
     'InvokeMethod', 'Send', 'BeginSend', 'SendTo', 'SendAsync', 'UploadString', 'UploadData', 'UploadFile'
 )
-$writeOnlyIn = @{ 'Write' = @('Smb.ps1') }   # SMB NEGOTIATE packet builder / sender
+$writeOnlyIn = @{ 'Write' = @('Smb.ps1', 'Xlsx.ps1') }   # SMB NEGOTIATE packet builder / local .xlsx report writer
 
 # ---- 4. Types ----
 $deniedTypes = 'Microsoft\.Win32\.Registry|System\.Management\.Management(Class|Object)|CimInstance|DirectoryServices\.ActiveDirectory\.|DirectoryServices\.AccountManagement|System\.Net\.WebClient|System\.Net\.Http'

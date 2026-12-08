@@ -56,7 +56,7 @@ Step 'Checking dist/ is up to date'
 & $psExe -NoProfile -File (Join-Path $root 'build/Build-Package.ps1') -Check
 if ($LASTEXITCODE -ne 0) { Stop-Publish 'dist/ is stale. Run build/Build-Package.ps1 and commit.' }
 Step 'Running read-only guard'
-& $psExe -NoProfile -File (Join-Path $root 'tests/Test-ReadOnly.ps1')
+& $psExe -NoProfile -File (Join-Path $root 'tests/Test-ReadOnly.ps1') -Root $root
 if ($LASTEXITCODE -ne 0) { Stop-Publish 'Read-only guard failed.' }
 
 # 4. manifest

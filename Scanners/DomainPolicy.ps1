@@ -8,6 +8,9 @@
       krbtgt password age, Guest account enabled
       'Pre-Windows 2000 Compatible Access' containing Anonymous / Everyone
       Domain functional level, number of fine-grained password policies
+      Fine-grained policy for service accounts (min length 20+)
+      AD Recycle Bin, last AD backup (dSASignature metadata), dSHeuristics (anonymous LDAP,
+      CVE-2021-42291 checks), smart-card-only account password rotation
 #>
 
 function Invoke-ADAuditDomainPolicyScan {
@@ -16,7 +19,7 @@ function Invoke-ADAuditDomainPolicyScan {
 
     $nc = Get-ADAuditDefaultNamingContext -Server $Server -Credential $Credential
     $domain = ConvertTo-ADAuditDnsName $nc
-    $props = 'objectSid', 'minPwdLength', 'pwdHistoryLength', 'maxPwdAge', 'lockoutThreshold', 'ms-DS-MachineAccountQuota', 'msDS-Behavior-Version'
+    $props = 'objectSid', 'minPwdLength', 'pwdHistoryLength', 'maxPwdAge', 'lockoutThreshold', 'ms-DS-MachineAccountQuota', 'msDS-Behavior-Version', 'msDS-ExpirePasswordsOnSmartCardOnlyAccounts'
     $d = Invoke-ADAuditLdapQuery -Server $Server -SearchBase $nc -Credential $Credential -Filter '(objectClass=domainDNS)' -Scope Base -Properties $props | Select-Object -First 1
     $domainSid = ConvertTo-ADAuditSidString $d.objectSid
 
@@ -64,6 +67,9 @@ function Invoke-ADAuditDomainPolicyScan {
             foreach ($m in $Privileged.Members) { [void]$adminDns.Add($m.MemberDN) }
         }
         $adminCovered = $false
+        $svcPolicy = @($pso | Where-Object { [int]$_.'msDS-MinimumPasswordLength' -ge 20 -and @($_.'msDS-PSOAppliesTo' | Where-Object { $_ }).Count -gt 0 })
+        if ($svcPolicy) { Out-Setting 'ServiceAccountPasswordPolicy' (($svcPolicy | ForEach-Object { $_.name }) -join ', ') 'OK' '' }
+        else { Out-Setting 'ServiceAccountPasswordPolicy' 'none' 'Low' 'No fine-grained password policy for service accounts (min length 20+)' }
         foreach ($p in $pso) {
             $applies = @($p.'msDS-PSOAppliesTo' | Where-Object { $_ } | ForEach-Object { [string]$_ })
             $forAdmins = @($applies | Where-Object { $adminDns.Contains($_) }).Count -gt 0
@@ -101,5 +107,61 @@ function Invoke-ADAuditDomainPolicyScan {
     $bad = @($members | Where-Object { $_ -match '^CN=(S-1-5-7|S-1-1-0),' })
     $authUsers = @($members | Where-Object { $_ -match '^CN=S-1-5-11,' }).Count -gt 0
     if ($bad.Count -gt 0) { Out-Setting 'PreWindows2000CompatibleAccess' 'Anonymous/Everyone' 'Medium' 'Anonymous or Everyone in Pre-Windows 2000 Compatible Access (anonymous AD enumeration)' }
-    else { Out-Setting 'PreWindows2000CompatibleAccess' $(if ($authUsers) { 'Authenticated Users' } else { "$($members.Count) members" }) 'OK' '' }
+    elseif ($authUsers) { Out-Setting 'PreWindows2000CompatibleAccess' 'Authenticated Users' 'Low' 'Authenticated Users in Pre-Windows 2000 Compatible Access (any account, including computer accounts, can read every user and group attribute)' }
+    else { Out-Setting 'PreWindows2000CompatibleAccess' "$($members.Count) members" 'OK' '' }
+
+    # ---- Forest / domain recovery and directory-wide settings ----
+    $config = $null
+    try { $config = (Get-ADAuditRootDse -Server $Server -Credential $Credential).ConfigurationNamingContext } catch { }
+
+    if ($config) {
+        # AD Recycle Bin (optional feature enabled on CN=Partitions)
+        try {
+            $part = Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase "CN=Partitions,$config" -Scope Base -Filter '(objectClass=*)' -Properties 'msDS-EnabledFeature' | Select-Object -First 1
+            $rb = @($part.'msDS-EnabledFeature' | Where-Object { "$_" -match '^CN=Recycle Bin Feature,' }).Count -gt 0
+            Out-Setting 'RecycleBin' $rb $(if ($rb) { 'OK' } else { 'Medium' }) $(if ($rb) { '' } else { 'AD Recycle Bin is not enabled (deleted objects cannot be restored with their attributes and group memberships)' })
+        }
+        catch { Out-Setting 'RecycleBin' $null 'Info' "Recycle Bin state not readable: $($_.Exception.Message)" }
+
+        # dSHeuristics: 7th char 2 = anonymous LDAP operations; 28th char = CVE-2021-42291 checks (0 default, 1 enforce, 2 disabled)
+        try {
+            $ds = Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase "CN=Directory Service,CN=Windows NT,CN=Services,$config" -Scope Base -Filter '(objectClass=*)' -Properties 'dSHeuristics' | Select-Object -First 1
+            $h = [string]$ds.dSHeuristics
+            $anon = $h.Length -ge 7 -and $h[6] -eq '2'
+            Out-Setting 'dSHeuristics' $(if ($h) { $h } else { '(not set)' }) $(if ($anon) { 'High' } else { 'OK' }) $(if ($anon) { 'Anonymous LDAP operations allowed (dSHeuristics 7th character = 2)' } else { '' })
+            $c28 = $(if ($h.Length -ge 28) { [string]$h[27] } else { '0' })
+            if ($c28 -eq '2') { Out-Setting 'dSHeuristics.LDAPAddAuthZVerifications' $c28 'Medium' 'LDAP add/modify security checks for CVE-2021-42291 are disabled (dSHeuristics 28th character = 2)' }
+            elseif ($c28 -ne '1') { Out-Setting 'dSHeuristics.LDAPAddAuthZVerifications' $c28 'Low' 'LDAP add/modify security checks for CVE-2021-42291 not explicitly enforced (dSHeuristics 28th character is not 1; behaviour depends on DC patch level)' }
+            else { Out-Setting 'dSHeuristics.LDAPAddAuthZVerifications' $c28 'OK' '' }
+        }
+        catch { Out-Setting 'dSHeuristics' $null 'Info' "Not readable: $($_.Exception.Message)" }
+    }
+
+    # Last AD backup: originating change time of dSASignature on the domain NC head (updated by a system-state backup)
+    try {
+        $md = Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase $nc -Scope Base -Filter '(objectClass=*)' -Properties 'msDS-ReplAttributeMetaData' | Select-Object -First 1
+        $last = $null
+        foreach ($x in @($md.'msDS-ReplAttributeMetaData')) {
+            $s = [string]$x
+            if ($s -match '<pszAttributeName>dSASignature</pszAttributeName>' -and $s -match '<ftimeLastOriginatingChange>([^<]+)</ftimeLastOriginatingChange>') {
+                $t = [DateTime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal')
+                if ($t.Year -gt 1601) { $last = $t }
+            }
+        }
+        if (-not $last) { Out-Setting 'LastBackup' 'never' 'High' 'No AD backup recorded for this domain (dSASignature never updated)' }
+        else {
+            $bAge = [int]([DateTime]::UtcNow - $last).TotalDays
+            Out-Setting 'LastBackup' $last.ToString('yyyy-MM-dd') $(if ($bAge -gt 7) { 'Medium' } else { 'OK' }) $(if ($bAge -gt 7) { "Last AD backup was $bAge days ago ($($last.ToString('yyyy-MM-dd')); recommend at least weekly)" } else { '' })
+        }
+    }
+    catch { Out-Setting 'LastBackup' $null 'Info' "Backup metadata not readable: $($_.Exception.Message)" }
+
+    # Smart-card-only accounts: automatic password rotation (Windows Server 2016 functional level)
+    if ($fl -ge 7) {
+        $rot = "$($d.'msDS-ExpirePasswordsOnSmartCardOnlyAccounts')" -eq 'True'
+        $sc = 0
+        try { $sc = @(Invoke-ADAuditLdapQuery -Server $Server -SearchBase $nc -Credential $Credential -Filter '(&(objectCategory=person)(objectClass=user)(userAccountControl:1.2.840.113556.1.4.803:=262144))' -Properties 'distinguishedName').Count } catch { }
+        if ($rot) { Out-Setting 'SmartCardPasswordRotation' $true 'OK' '' }
+        else { Out-Setting 'SmartCardPasswordRotation' $false $(if ($sc -gt 0) { 'Low' } else { 'Info' }) "Smart-card-only accounts do not get automatic password rotation (msDS-ExpirePasswordsOnSmartCardOnlyAccounts not set; $sc such accounts)" }
+    }
 }

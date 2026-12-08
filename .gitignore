@@ -2,3 +2,11 @@
 ADAudit-*/
 *.csv
 Summary.html
+results.json
+
+# Excel exports and review workbooks (user names, DNs, logon dates - confidential, never commit)
+*.xlsx
+*.xlsm
+*.xls
+AD_Audit_Export*
+~$*

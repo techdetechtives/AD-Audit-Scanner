@@ -55,7 +55,7 @@ $version = [regex]::Match($runnerText, "Version\s*=\s*'([\d.]+)'").Groups[1].Val
 if (-not $version) { throw 'Version not found in Invoke-ADAudit.ps1 ($meta.Version)' }
 
 $sources = @()
-foreach ($lib in 'Common', 'Native', 'Acl', 'Compare', 'Remediation') { $sources += Join-Path $root "lib/$lib.ps1" }
+foreach ($lib in 'Common', 'Native', 'Acl', 'Compare', 'Remediation', 'Export', 'Xlsx') { $sources += Join-Path $root "lib/$lib.ps1" }
 $sources += @(Get-ChildItem -Path (Join-Path $root 'Scanners') -Filter '*.ps1' | Sort-Object Name | ForEach-Object { $_.FullName })
 $inline = foreach ($s in $sources) {
     $rel = $s.Substring($root.Length + 1) -replace '\\', '/'
