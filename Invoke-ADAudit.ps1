@@ -341,6 +341,26 @@ foreach ($g in ($all | Group-Object Scanner)) {
     foreach ($r in $rows) { [void]$flat.Add($r) }
 }
 
+# AD-Groups-Members-list.csv: every group (built-in and custom) as a heading row, its members listed under it
+$gmRows = @($flat | Where-Object { $_.Scanner -eq 'GroupMembership' -and $_.Severity -ne 'Error' })
+if ($gmRows.Count -gt 0) {
+    $groupList = foreach ($grp in ($gmRows | Group-Object -Property Group | Sort-Object Name)) {
+        $first = $grp.Group[0]
+        $members = @($grp.Group | Where-Object { $_.Member })
+        [pscustomobject][ordered]@{
+            GroupName = $grp.Name; GroupScope = $first.GroupScope; GroupType = $first.GroupType; PrivilegedGroup = $first.PrivilegedGroup
+            MemberCount = $members.Count; Member = $(if ($members.Count) { '' } else { '(no members)' }); MemberType = ''; MemberEnabled = ''; Membership = ''; Via = ''; MemberDN = ''; GroupDN = $first.GroupDN
+        }
+        foreach ($m in $members) {
+            [pscustomobject][ordered]@{
+                GroupName = ''; GroupScope = ''; GroupType = ''; PrivilegedGroup = ''; MemberCount = ''
+                Member = $m.Member; MemberType = $m.MemberType; MemberEnabled = $m.MemberEnabled; Membership = $m.Membership; Via = $m.Via; MemberDN = $m.MemberDN; GroupDN = ''
+            }
+        }
+    }
+    $groupList | Export-Csv -Path (Join-Path $OutputPath 'AD-Groups-Members-list.csv') -NoTypeInformation -Encoding UTF8
+}
+
 $sevOrder = 'High', 'Medium', 'Low', 'Info', 'Error', 'OK'
 $findings = @(Get-ADAuditEnrichedFinding -Rows @($flat) | Sort-Object @{ Expression = { $sevOrder.IndexOf([string]$_.Severity) } }, Category, Rule, Target)
 $findings | Export-Csv -Path (Join-Path $OutputPath 'AllFindings.csv') -NoTypeInformation -Encoding UTF8
@@ -351,7 +371,7 @@ $domainName = $null
 try { $domainName = ConvertTo-ADAuditDnsName (Get-ADAuditDefaultNamingContext -Server $Server -Credential $Credential) } catch { }
 $meta = [ordered]@{
     Tool        = 'AD-Audit'
-    Version     = '1.4.0'
+    Version     = '1.5.0'
     Generated   = $started.ToString('yyyy-MM-ddTHH:mm:sszzz')
     DurationSec = [int]((Get-Date) - $started).TotalSeconds
     Domain      = $domainName
@@ -423,7 +443,7 @@ $body = "<h1>AD Audit Summary</h1>$metaHtml" + $scoreHtml + $changesHtml +
         $gmGroups = @($gm | ForEach-Object { $_.Group } | Select-Object -Unique).Count
         $gmEmpty = @($gm | Where-Object { $_.Membership -eq '(empty)' }).Count
         $gmTop = @($gm | Group-Object Group | Sort-Object Count -Descending | Select-Object -First 15 | ForEach-Object { [pscustomobject]@{ Group = $_.Name; Members = @($_.Group | Where-Object { $_.Member }).Count; Scope = $_.Group[0].GroupScope; Type = $_.Group[0].GroupType } })
-        "<h2>Group membership</h2><p>$gmGroups groups, $(@($gm | Where-Object { $_.Member }).Count) memberships, $gmEmpty empty groups. Every group and member is in <b>GroupMembership.csv</b>.</p><p class='note'>Largest groups:</p>" + ($gmTop | ConvertTo-Html -Fragment)
+        "<h2>Group membership</h2><p>$gmGroups groups, $(@($gm | Where-Object { $_.Member }).Count) memberships, $gmEmpty empty groups. Every group and member is in <b>GroupMembership.csv</b> (one row per member) and <b>AD-Groups-Members-list.csv</b> (each group with its members listed under it).</p><p class='note'>Largest groups:</p>" + ($gmTop | ConvertTo-Html -Fragment)
     } else { '' }) +
     "<h2>Results by scanner</h2>" + ($matrix | ConvertTo-Html -Fragment)
 ConvertTo-Html -Title 'AD Audit Summary' -Head $css -Body $body | Out-File -FilePath (Join-Path $OutputPath 'Summary.html') -Encoding UTF8

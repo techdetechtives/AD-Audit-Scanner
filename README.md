@@ -29,6 +29,7 @@ The report opens when the run finishes. All results are saved in a new `ADAudit-
 - **Summary.html:** the risk score (0–100, lower is better) and each issue with how to fix it.
 - **AllFindings.csv:** every issue, ready to sort and filter in Excel.
 - **GroupMembership.csv:** every group in AD (built-in and custom, security and distribution) with its members, one row per member. Add `-IncludeNestedMembers` to also list members that come in through nested groups.
+- **AD-Groups-Members-list.csv:** the same groups as an easy-to-read list: one row per group (built-in and custom) with its scope, type and member count, followed by its members listed under it.
 - **AD_Audit_Export.xlsx:** review workbook: inactive users and computers, passwords that never expire, privileged group counts and members. See [Excel review workbook](#excel-review-workbook).
 
 Run it as a normal domain user; that's enough for the ADOnly run. It only reads, so nothing in AD or on any computer is changed.
@@ -109,6 +110,7 @@ Output goes to `.\ADAudit-<timestamp>\`:
 | File | Contents |
 |---|---|
 | `<Scanner>.csv` | All rows from that scanner |
+| `AD-Groups-Members-list.csv` | With GroupMembership: each group as a heading row (GroupName, scope, type, privileged, MemberCount), its members on the rows under it (Member, type, enabled, Direct / PrimaryGroup / Nested, DN). Empty groups show `(no members)` |
 | `AllFindings.csv` | One row per issue that isn't OK, with Severity, Category, Rule and Remediation |
 | `results.json` | All results plus run metadata, for a later `-Baseline` or for pushing into a SIEM/platform |
 | `Changes.csv` | Only with `-Baseline`: what changed since the earlier run |
@@ -252,6 +254,9 @@ Not covered: **P-ControlPathIndirectMany** (multi-hop control paths). The Permis
 - Enterprise/Schema Admins live in the forest root domain. When you scan a child domain, run it again against the root (`-Server rootdc`) to cover them.
 
 ## Changelog
+
+**1.5.0**
+- New `AD-Groups-Members-list.csv`: every group with its members listed under it.
 
 **1.4.0**
 - New **GpoSettings** scanner (LDAP signing / channel binding, NTLMv1 and Kerberos armoring on DCs; WSUS over HTTP, Defender ASR, NetCease, RDP limits, script-engine firewall rules and script file associations domain-wide).
