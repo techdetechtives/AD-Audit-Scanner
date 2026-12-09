@@ -41,7 +41,7 @@ function Invoke-ADAuditGroupMembershipScan {
     # ---- All groups ----
     $groups = [ordered]@{}   # DN (lower) -> info
     $byRid = @{}            # RID -> group DN (lower), for primaryGroupID
-    $gProps = 'distinguishedName', 'sAMAccountName', 'groupType', 'description', 'managedBy', 'objectSid', 'whenCreated', 'mail'
+    $gProps = 'distinguishedName', 'sAMAccountName', 'groupType', 'description', 'managedBy', 'objectSid', 'whenCreated', 'mail', 'member'
     foreach ($g in (Invoke-ADAuditLdapQuery -Server $Server -SearchBase $SearchBase -Credential $Credential -Filter '(objectCategory=group)' -Properties $gProps)) {
         $dn = [string]$g.distinguishedName
         $sid = ConvertTo-ADAuditSidString $g.objectSid
@@ -51,6 +51,7 @@ function Invoke-ADAuditGroupMembershipScan {
             DN = $dn; Name = [string]$g.sAMAccountName; Sid = $sid; Scope = $gt.Scope; Type = $gt.Type
             Description = [string]$g.description; ManagedBy = [string]$g.managedBy; Mail = [string]$g.mail
             WhenCreated = $g.whenCreated; Members = New-Object System.Collections.Generic.List[object]
+            MemberDNs = @($g.member | Where-Object { $_ } | ForEach-Object { [string]$_ })
         }
         if ($sid -match '-(\d+)$') { $byRid[$Matches[1]] = $key }
     }
@@ -74,6 +75,35 @@ function Invoke-ADAuditGroupMembershipScan {
         foreach ($gdn in @($m.memberOf | Where-Object { $_ })) {
             $g = $groups[([string]$gdn).ToLowerInvariant()]
             if ($g) { $g.Members.Add([pscustomobject]@{ Info = $info; Membership = 'Direct'; Via = $null }) }
+        }
+    }
+
+    # ---- Direct members from each group's own member attribute ----
+    # Catches members whose memberOf the scanning account can't read (e.g. user objects that only
+    # grant Authenticated Users a few property sets). A group's member attribute returns up to
+    # 1,500 values in one search; larger groups rely on the memberOf pass above.
+    foreach ($g in @($groups.Values)) {
+        if (-not $g.MemberDNs.Count) { continue }
+        $have = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($x in $g.Members) { [void]$have.Add([string]$x.Info.DN) }
+        foreach ($mdn in $g.MemberDNs) {
+            if (-not $have.Add($mdn)) { continue }
+            $info = $memberInfo[$mdn.ToLowerInvariant()]
+            if (-not $info) {
+                $o = $null
+                try { $o = Invoke-ADAuditLdapQuery -Server $Server -Credential $Credential -SearchBase $mdn -Scope Base -Filter '(objectClass=*)' -Properties 'distinguishedName', 'sAMAccountName', 'name', 'objectClass', 'userAccountControl' | Select-Object -First 1 } catch { }
+                $class = $(if ($o -and $o.objectClass) { [string](@($o.objectClass)[-1]) } else { '' })
+                $name = $(if ($o -and $o.sAMAccountName) { [string]$o.sAMAccountName } elseif ($o -and $o.name) { [string]$o.name } else { ($mdn -replace '^CN=((?:[^,\\]|\\.)*),.*$', '$1') -replace '\\(.)', '$1' })
+                if ($class -eq 'foreignSecurityPrincipal') {
+                    if (-not $resolver) { $resolver = New-ADAuditSidResolver -Server $Server -Credential $Credential }
+                    $name = Resolve-ADAuditSid -Resolver $resolver -Sid $name
+                }
+                $enabled = $null
+                if ($o -and $null -ne $o.userAccountControl) { $enabled = (([int]$o.userAccountControl) -band 0x2) -eq 0 }
+                $info = [pscustomobject]@{ DN = $mdn; Name = $name; Class = $class; Enabled = $enabled }
+                $memberInfo[$mdn.ToLowerInvariant()] = $info
+            }
+            $g.Members.Add([pscustomobject]@{ Info = $info; Membership = 'Direct'; Via = $null })
         }
     }
 
