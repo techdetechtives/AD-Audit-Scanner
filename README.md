@@ -121,7 +121,7 @@ Output goes to `.\ADAudit-<timestamp>\`:
 
 Every finding is mapped to a rule (e.g. *DCSync rights for non-DC accounts*, *Password never expires*) with remediation text, and each rule belongs to one of eight categories: Privileged Access, Permissions, Kerberos & Delegation, Passwords & Credentials, Host Hardening, Monitoring & Audit, Backup & Recovery, Stale Objects & Hygiene.
 
-Scoring works like PingCastle: lower is better, 0–100 per category. Each triggered rule counts **once**, at the highest severity seen (High 15, Medium 8, Low 3 points), so 2,000 stale accounts don't outweigh one DCSync finding. The overall score is the worst category. Info findings and Events (activity, not posture) aren't scored. Scores are also stored in `results.json` (`Meta.Score`), so you can track them over time.
+Scoring : lower is better, 0–100 per category. Each triggered rule counts **once**, at the highest severity seen (High 15, Medium 8, Low 3 points), so 2,000 stale accounts don't outweigh one DCSync finding. The overall score is the worst category. Info findings and Events (activity, not posture) aren't scored. Scores are also stored in `results.json` (`Meta.Score`), so you can track them over time.
 
 ## Comparing runs (`-Baseline`)
 
@@ -157,11 +157,11 @@ Every run with at least one AD scanner also writes `AD_Audit_Export.xlsx`, a wor
 
 **The workbook contains user names, DNs and logon dates: treat it as confidential.** `.gitignore` excludes `*.xlsx` and `AD_Audit_Export*`, so neither filled-in review workbooks nor exports end up in this repo. Don't attach them to issues or pull requests.
 
-## PingCastle coverage
+## Scanner coverage
 
-Checks added in 1.4.0 to close gaps found by comparing with a PingCastle health-check report:
+Checks added in 1.4.0 to close gaps in health-check report:
 
-| PingCastle rule | Scanner | Our rule |
+
 |---|---|---|
 | A-DCLdapSign | GpoSettings | LDAP signing not required on DCs |
 | (LDAPS channel binding) | GpoSettings | LDAPS channel binding not enforced |
@@ -188,7 +188,7 @@ Checks added in 1.4.0 to close gaps found by comparing with a PingCastle health-
 
 Already covered before 1.4.0: S-PrimaryGroup, S-PwdNeverExpires, S-OS-* (OSInventory), P-Delegated, P-ProtectedUsers, P-ServiceDomainAdmin, A-Krbtgt, A-LAPS-Not-Installed, A-AuditDC, A-AdminSDHolder (orphaned adminCount).
 
-Not covered: **P-ControlPathIndirectMany** (multi-hop control paths). The Permissions scanner checks one hop only; use BloodHound or AD_Miner for full attack paths. Severities and scoring are this tool's own, so the numbers won't match PingCastle's points.
+Not covered: **P-ControlPathIndirectMany** (multi-hop control paths). The Permissions scanner checks one hop only; use BloodHound or AD_Miner for full attack paths. Severities and scoring are this tool's own.
 
 ## Scanners
 
@@ -260,7 +260,7 @@ Not covered: **P-ControlPathIndirectMany** (multi-hop control paths). The Permis
 
 **1.4.0**
 - New **GpoSettings** scanner (LDAP signing / channel binding, NTLMv1 and Kerberos armoring on DCs; WSUS over HTTP, Defender ASR, NetCease, RDP limits, script-engine firewall rules and script file associations domain-wide).
-- New DomainPolicy, Accounts and Permissions checks. See [PingCastle coverage](#pingcastle-coverage).
+- New DomainPolicy, Accounts and Permissions checks. 
 - New **Backup & Recovery** risk category (eight categories in total).
 - New **Excel review workbook** `AD_Audit_Export.xlsx` (inactive users/computers, password never expires, privileged groups), with `-InactiveDays` and `-NoExcel`.
 - Fix: the audit-policy finding for *User Account Management* was scored as the *SID history* rule.
@@ -275,7 +275,7 @@ Run AD-Audit only against Active Directory environments you own or are explicitl
 
 ## License
 
-MIT - see [LICENSE](LICENSE). Some checks are inspired by [PingCastle](https://github.com/netwrix/pingcastle), [EthicalInsight](https://github.com/AlchemiistCreative/EthicalInsight) and [AD_Miner](https://github.com/AD-Security/AD_Miner); no code from those projects is included.
+MIT - see [LICENSE](LICENSE). Some checks are inspired by various scanners no code from those projects is included.
 
 ## Development
 
